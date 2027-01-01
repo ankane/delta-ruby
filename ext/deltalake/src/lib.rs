@@ -50,7 +50,7 @@ use uuid::Uuid;
 use crate::error::{RubyError, to_rt_err, to_rt_err2};
 use crate::features::TableFeatures;
 use crate::merge::RbMergeBuilder;
-use crate::ruby::{GvlExt, RbRuntimeError, RbValueError};
+use crate::ruby::{RbRuntimeError, RbValueError};
 use crate::schema::{Field, schema_to_rbobject};
 use crate::utils::rt;
 
@@ -183,7 +183,7 @@ impl RawDeltaTable {
         version: Option<Version>,
         storage_options: Option<HashMap<String, String>>,
     ) -> RbResult<Self> {
-        rb.detach(|| {
+        rb.call_without_gvl(|| {
             let table_url = deltalake::table::builder::parse_table_uri(table_uri)
                 .map_err(error::RubyError::from)?;
             let mut builder = deltalake::DeltaTableBuilder::from_url(table_url)
@@ -200,7 +200,7 @@ impl RawDeltaTable {
             Ok::<_, RubyError>(RawDeltaTable {
                 _table: Arc::new(Mutex::new(table)),
             })
-        })
+        })?
         .map_err(RbErr::from)
     }
 
@@ -278,7 +278,7 @@ impl RawDeltaTable {
     }
 
     pub fn load_version(rb: &Ruby, self_: &Self, version: Version) -> RbResult<()> {
-        rb.detach(|| {
+        rb.call_without_gvl(|| {
             #[allow(clippy::await_holding_lock)]
             rt().block_on(async {
                 let mut table = self_
@@ -290,12 +290,12 @@ impl RawDeltaTable {
                     .await
                     .map_err(RubyError::from)
             })
-        })
+        })?
         .map_err(RbErr::from)
     }
 
     pub fn get_latest_version(rb: &Ruby, self_: &Self) -> RbResult<Version> {
-        rb.detach(|| {
+        rb.call_without_gvl(|| {
             #[allow(clippy::await_holding_lock)]
             rt().block_on(async {
                 match self_._table.lock() {
@@ -303,7 +303,7 @@ impl RawDeltaTable {
                     Err(e) => Err(RubyError::RuntimeError(e.to_string())),
                 }
             })
-        })
+        })?
         .map_err(RbErr::from)
     }
 
@@ -333,7 +333,7 @@ impl RawDeltaTable {
     }
 
     pub fn load_with_datetime(rb: &Ruby, self_: &Self, ds: String) -> RbResult<()> {
-        rb.detach(|| {
+        rb.call_without_gvl(|| {
             let datetime =
                 DateTime::<Utc>::from(DateTime::<FixedOffset>::parse_from_rfc3339(&ds).map_err(
                     |err| RubyError::ValueError(format!("Failed to parse datetime string: {err}")),
@@ -349,7 +349,7 @@ impl RawDeltaTable {
                     .await
                     .map_err(RubyError::from)
             })
-        })
+        })?
         .map_err(RbErr::from)
     }
 
@@ -358,7 +358,7 @@ impl RawDeltaTable {
         self_: &Self,
         partition_filters: Option<Vec<(String, String, PartitionFilterValue)>>,
     ) -> RbResult<Vec<String>> {
-        rb.detach(|| {
+        rb.call_without_gvl(|| {
             if let Some(filters) = partition_filters {
                 let filters =
                     convert_partition_filters(filters.as_slice()).map_err(RubyError::from)?;
@@ -383,7 +383,7 @@ impl RawDeltaTable {
                     Err(e) => Err(RubyError::RuntimeError(e.to_string())),
                 }
             }
-        })
+        })?
         .map_err(RbErr::from)
     }
 
@@ -428,7 +428,7 @@ impl RawDeltaTable {
         commit_properties: Option<RbCommitProperties>,
         post_commithook_properties: Option<RbPostCommitHookProperties>,
     ) -> RbResult<Vec<String>> {
-        let (table, metrics) = rb.detach(|| {
+        let (table, metrics) = rb.call_without_gvl(|| {
             let table = self_._table.lock().map_err(to_rt_err2)?.clone();
             let mut cmd = table
                 .vacuum()
@@ -446,7 +446,7 @@ impl RawDeltaTable {
             }
 
             rt().block_on(cmd.into_future()).map_err(RubyError::from)
-        })?;
+        })??;
         self_.set_state(table.state)?;
         Ok(metrics.files_deleted)
     }
@@ -463,7 +463,7 @@ impl RawDeltaTable {
         post_commithook_properties: Option<RbPostCommitHookProperties>,
     ) -> RbResult<String> {
         let (table, metrics) = rb
-            .detach(|| {
+            .call_without_gvl(|| {
                 let table = self_._table.lock().map_err(to_rt_err2)?.clone();
                 let mut cmd = table.update().with_safe_cast(safe_cast);
 
@@ -488,7 +488,7 @@ impl RawDeltaTable {
                 }
 
                 rt().block_on(cmd.into_future()).map_err(RubyError::from)
-            })
+            })?
             .map_err(RbErr::from)?;
         self_.set_state(table.state)?;
         Ok(serde_json::to_string(&metrics).unwrap())
@@ -506,7 +506,7 @@ impl RawDeltaTable {
         commit_properties: Option<RbCommitProperties>,
         post_commithook_properties: Option<RbPostCommitHookProperties>,
     ) -> RbResult<String> {
-        let (table, metrics) = rb.detach(|| {
+        let (table, metrics) = rb.call_without_gvl(|| {
             let table = self_._table.lock().map_err(to_rt_err2)?.clone();
             let mut cmd = table
                 .optimize()
@@ -538,7 +538,7 @@ impl RawDeltaTable {
             cmd = cmd.with_filters(&converted_filters);
 
             rt().block_on(cmd.into_future()).map_err(RubyError::from)
-        })?;
+        })??;
         self_.set_state(table.state)?;
         Ok(serde_json::to_string(&metrics).unwrap())
     }
@@ -558,7 +558,7 @@ impl RawDeltaTable {
         commit_properties: Option<RbCommitProperties>,
         post_commithook_properties: Option<RbPostCommitHookProperties>,
     ) -> RbResult<String> {
-        let (table, metrics) = rb.detach(|| {
+        let (table, metrics) = rb.call_without_gvl(|| {
             let table = self_._table.lock().map_err(to_rt_err2)?.clone();
             let mut cmd = table
                 .clone()
@@ -598,7 +598,7 @@ impl RawDeltaTable {
             cmd = cmd.with_filters(&converted_filters);
 
             rt().block_on(cmd.into_future()).map_err(RubyError::from)
-        })?;
+        })??;
         self_.set_state(table.state)?;
         Ok(serde_json::to_string(&metrics).unwrap())
     }
@@ -609,7 +609,7 @@ impl RawDeltaTable {
             .map(|v| <&Field>::try_convert(v).cloned())
             .collect::<RbResult<Vec<_>>>()?;
 
-        let table = rb.detach(|| {
+        let table = rb.call_without_gvl(|| {
             let table = self_._table.lock().map_err(to_rt_err2)?.clone();
             let mut cmd = table.add_columns();
 
@@ -621,7 +621,7 @@ impl RawDeltaTable {
             cmd = cmd.with_fields(new_fields);
 
             rt().block_on(cmd.into_future()).map_err(RubyError::from)
-        })?;
+        })??;
         self_.set_state(table.state)?;
         Ok(())
     }
@@ -637,7 +637,7 @@ impl RawDeltaTable {
             .map(TableFeatures::try_convert)
             .collect::<RbResult<Vec<_>>>()?;
 
-        let table = rb.detach(|| {
+        let table = rb.call_without_gvl(|| {
             let table = self_._table.lock().map_err(to_rt_err2)?.clone();
             let cmd = table
                 .add_feature()
@@ -645,7 +645,7 @@ impl RawDeltaTable {
                 .with_allow_protocol_versions_increase(allow_protocol_versions_increase);
 
             rt().block_on(cmd.into_future()).map_err(RubyError::from)
-        })?;
+        })??;
         self_.set_state(table.state)?;
         Ok(())
     }
@@ -655,7 +655,7 @@ impl RawDeltaTable {
         self_: &Self,
         constraints: HashMap<String, String>,
     ) -> RbResult<()> {
-        let table = rb.detach(|| {
+        let table = rb.call_without_gvl(|| {
             let table = self_._table.lock().map_err(to_rt_err2)?.clone();
             let mut cmd = table.add_constraint();
 
@@ -664,7 +664,7 @@ impl RawDeltaTable {
             }
 
             rt().block_on(cmd.into_future()).map_err(RubyError::from)
-        })?;
+        })??;
         self_.set_state(table.state)?;
         Ok(())
     }
@@ -675,7 +675,7 @@ impl RawDeltaTable {
         name: String,
         raise_if_not_exists: bool,
     ) -> RbResult<()> {
-        let table = rb.detach(|| {
+        let table = rb.call_without_gvl(|| {
             let table = self_._table.lock().map_err(to_rt_err2)?.clone();
             let cmd = table
                 .drop_constraints()
@@ -683,7 +683,7 @@ impl RawDeltaTable {
                 .with_raise_if_not_exists(raise_if_not_exists);
 
             rt().block_on(cmd.into_future()).map_err(RubyError::from)
-        })?;
+        })??;
         self_.set_state(table.state)?;
         Ok(())
     }
@@ -730,7 +730,7 @@ impl RawDeltaTable {
         let table_provider: Arc<dyn TableProvider> =
             Arc::new(DeltaCdfTableProvider::try_new(cmd).map_err(RubyError::from)?);
 
-        rb.detach(|| {
+        rb.call_without_gvl(|| {
             let plan = rt()
                 .block_on(async {
                     let mut df = ctx.read_table(table_provider)?;
@@ -763,7 +763,7 @@ impl RawDeltaTable {
             let batch_iter = RecordBatchIterator::new(batches, plan.schema());
             let ffi_stream = FFI_ArrowArrayStream::new(Box::new(batch_iter));
             Ok::<_, RubyError>(ArrowArrayStream { stream: ffi_stream })
-        })
+        })?
         .map_err(RbErr::from)
     }
 
@@ -925,7 +925,7 @@ impl RawDeltaTable {
     }
 
     pub fn create_checkpoint(rb: &Ruby, self_: &Self) -> RbResult<()> {
-        rb.detach(|| {
+        rb.call_without_gvl(|| {
             let operation_id = Uuid::new_v4();
 
             #[allow(clippy::await_holding_lock)]
@@ -939,7 +939,7 @@ impl RawDeltaTable {
             });
 
             Ok::<_, RubyError>(())
-        })
+        })?
         .map_err(RbErr::from)
     }
 
@@ -949,7 +949,7 @@ impl RawDeltaTable {
         starting_version: u64,
         ending_version: u64,
     ) -> RbResult<()> {
-        rb.detach(|| {
+        rb.call_without_gvl(|| {
             let operation_id = Uuid::new_v4();
 
             #[allow(clippy::await_holding_lock)]
@@ -965,14 +965,14 @@ impl RawDeltaTable {
             });
 
             result
-        })
+        })?
         .map_err(RbErr::from)?;
 
         Ok(())
     }
 
     pub fn cleanup_metadata(rb: &Ruby, self_: &Self) -> RbResult<()> {
-        let (_result, new_state) = rb.detach(|| {
+        let (_result, new_state) = rb.call_without_gvl(|| {
             let operation_id = Uuid::new_v4();
 
             #[allow(clippy::await_holding_lock)]
@@ -1000,7 +1000,7 @@ impl RawDeltaTable {
             });
 
             result
-        })?;
+        })??;
 
         if new_state.is_some() {
             self_.set_state(new_state)?;
@@ -1034,7 +1034,7 @@ impl RawDeltaTable {
         commit_properties: Option<RbCommitProperties>,
         post_commithook_properties: Option<RbPostCommitHookProperties>,
     ) -> RbResult<String> {
-        let (table, metrics) = rb.detach(|| {
+        let (table, metrics) = rb.call_without_gvl(|| {
             let table = self_._table.lock().map_err(to_rt_err2)?.clone();
             let mut cmd = table.delete();
             if let Some(predicate) = predicate {
@@ -1052,7 +1052,7 @@ impl RawDeltaTable {
             }
 
             rt().block_on(cmd.into_future()).map_err(RubyError::from)
-        })?;
+        })??;
         self_.set_state(table.state)?;
         Ok(serde_json::to_string(&metrics).unwrap())
     }
@@ -1159,7 +1159,7 @@ impl RawDeltaTable {
         post_commithook_properties: Option<RbPostCommitHookProperties>,
     ) -> RbResult<()> {
         let table = rb
-            .detach(|| {
+            .call_without_gvl(|| {
                 let table = self_._table.lock().map_err(to_rt_err2)?.clone();
                 let mut cmd = table
                     .update_field_metadata()
@@ -1178,7 +1178,7 @@ impl RawDeltaTable {
                 }
 
                 rt().block_on(cmd.into_future()).map_err(RubyError::from)
-            })
+            })?
             .map_err(RbErr::from)?;
         self_.set_state(table.state)?;
         Ok(())
@@ -1201,7 +1201,7 @@ impl RawDeltaTable {
         commit_properties: Option<RbCommitProperties>,
         post_commithook_properties: Option<RbPostCommitHookProperties>,
     ) -> RbResult<()> {
-        let table = rb.detach(|| {
+        let table = rb.call_without_gvl(|| {
             let table = self_._table.lock().map_err(to_rt_err2)?.clone();
             let batches = data.0.map(|batch| batch.unwrap()).collect::<Vec<_>>();
 
@@ -1252,7 +1252,7 @@ impl RawDeltaTable {
 
             rt().block_on(builder.into_future())
                 .map_err(RubyError::from)
-        })?;
+        })??;
 
         self_.set_state(table.state)?;
         Ok(())
@@ -1550,7 +1550,7 @@ fn write_to_deltalake(
     commit_properties: Option<RbCommitProperties>,
     post_commithook_properties: Option<RbPostCommitHookProperties>,
 ) -> RbResult<()> {
-    let raw_table: DeltaResult<RawDeltaTable> = rb.detach(|| {
+    let raw_table: DeltaResult<RawDeltaTable> = rb.call_without_gvl(|| {
         let options = storage_options.clone().unwrap_or_default();
         let table_url = deltalake::table::builder::ensure_table_uri(&table_uri)?;
         let table = rt().block_on(DeltaTable::try_from_url_with_storage_options(
@@ -1562,7 +1562,7 @@ fn write_to_deltalake(
             _table: Arc::new(Mutex::new(table)),
         };
         Ok(raw_table)
-    });
+    })?;
 
     RawDeltaTable::write(
         rb,

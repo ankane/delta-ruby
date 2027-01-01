@@ -18,9 +18,8 @@ chrono = "0.4"
 delta_kernel = { package = "buoyant_kernel", version = "0.28", features = ["arrow-59"] }
 delta_kernel_default_engine = { package = "buoyant_kernel_engine", version = "0.28", features = ["arrow-59", "rustls"] }
 futures = "0.3"
-magnus = "0.9"
+magnus = { version = "0.10", features = ["gvl"] }
 num_cpus = "1"
-rb-sys = "0.9"
 serde = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread"] }
